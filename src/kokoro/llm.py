@@ -18,14 +18,30 @@ class LLMInterface:
         self.assistant_history = collections.deque(maxlen=5)
 
     def infer_emotional_update(
-        self, state_machine: StateMachine, user_interaction: str
+        self,
+        state_machine: StateMachine,
+        user_interaction: str,
+        memories: list[str] = None,
     ) -> Dict[str, Any]:
         """
         Infers the emotional update based on the user interaction and current state.
+
+        Args:
+            state_machine: The state machine instance.
+            user_interaction: The user's input text.
+            memories: Optional list of relevant memory strings to inject.
         """
         # Prepare messages
         messages = []
         messages.append({"role": "system", "content": SYSTEM_INSTRUCTIONS})
+
+        # Inject memories if present
+        if memories:
+            from kokoro.prompts.infer_emotional_update import MEMORY_CONTEXT_TEMPLATE
+
+            memory_text = "\n".join([f"- {m}" for m in memories])
+            memory_context = MEMORY_CONTEXT_TEMPLATE.format(memories=memory_text)
+            messages.append({"role": "system", "content": memory_context})
 
         # Build history with tool call format
         history_list = self._build_tool_call_history()

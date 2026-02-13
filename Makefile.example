@@ -1,0 +1,20 @@
+.PHONY: services run stop dev help
+
+# Default target
+all: dev
+
+help:
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
+
+services: ## Start the docker-compose services (PostgreSQL) in detached mode
+	podman-compose up -d
+
+run: ## Run the MCP server with environment variables configured
+	export GEMINI_API_KEY="" && \
+	export LOG_LEVEL="DEBUG" && \
+	.venv/bin/python src/kokoro/main.py
+
+dev: services run ## Start services and run the MCP server
+
+stop: ## Stop the docker-compose services
+	podman-compose down

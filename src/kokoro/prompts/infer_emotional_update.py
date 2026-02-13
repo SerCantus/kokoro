@@ -33,6 +33,11 @@ New interaction:
 {user_interaction}
 """
 
+MEMORY_CONTEXT_TEMPLATE: str = """
+Relevant Memories:
+{memories}
+"""
+
 FEELINGS_JSON_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "additionalProperties": {"type": "number"},

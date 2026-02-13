@@ -1,0 +1,16 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: MCP Server",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/src/kokoro/main.py",
+            "console": "integratedTerminal",
+            "env": {
+                "GEMINI_API_KEY": "",
+                "LOG_LEVEL": "DEBUG"
+            }
+        }
+    ]
+}

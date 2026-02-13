@@ -5,4 +5,7 @@ to see the list of available models.
 
 It's heavely recommended to use a fast model.
 """
-MODEL = "gemini/gemini-flash-latest"
+import os
+
+# MODEL = "gemini/gemini-flash-latest"
+MODEL = os.getenv("KOKORO_MODEL", "gemini/gemini-2.5-flash")
