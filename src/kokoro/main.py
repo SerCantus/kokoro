@@ -17,8 +17,12 @@ llm = LLMInterface()
 # Initialize state machine
 state_machine = StateMachine()
 
-# Initialize memory manager (will connect to PostgreSQL)
-memory_manager = MemoryManager(auto_init=True)
+# Initialize memory manager (lazy — schema init on first use, not at import)
+memory_manager = MemoryManager(auto_init=False)
+
+# Periodic cleanup configuration
+_CLEANUP_INTERVAL = 10
+_interaction_count = 0
 
 
 @mcp.prompt()
@@ -42,14 +46,29 @@ def process_interaction(user_text: str) -> str:
     - Answer with actions and/or include them in between the answer.
     Actions are expressed between two asterisks (e.g. **nods**, **smiles**, etc.).
     """
-    # Passive Recall: Search for relevant memories
+    global _interaction_count
+
+    # Passive Recall: Search for relevant memories with metadata
     memories = []
     try:
         results = memory_manager.search_memories(query=user_text, limit=3)
-        memories = [r["content"] for r in results if r.get("content")]
+        memories = [
+            f"[similarity={r['similarity']:.2f}] {r['content']}"
+            f" (tags: {', '.join(r.get('tags', []))})"
+            for r in results
+            if r.get("content")
+        ]
     except Exception as e:
         # Fallback: Don't let memory failure break the interaction
         print(f"Error in passive recall: {e}")
+
+    # Periodic cleanup of expired short-term memories
+    _interaction_count += 1
+    if _interaction_count % _CLEANUP_INTERVAL == 0:
+        try:
+            memory_manager.cleanup_expired()
+        except Exception as e:
+            print(f"Error in periodic cleanup: {e}")
 
     # Infer emotional update
     new_state = llm.infer_emotional_update(
@@ -76,6 +95,9 @@ def remember(
     Use this to remember important information about the user, people they mention,
     their preferences, experiences, or anything worth recalling later.
 
+    If a near-duplicate memory already exists, it will be automatically updated
+    instead of creating a new entry.
+
     Args:
         content: The memory content to store (be descriptive).
         tags: List of tags for categorization (e.g., ["person", "friend", "work"]).
@@ -86,14 +108,17 @@ def remember(
     Returns:
         JSON with memory ID and status.
     """
-    result = memory_manager.store_memory(
-        content=content,
-        tags=tags,
-        is_long_term=is_long_term,
-        summary=summary,
-        ttl_hours=ttl_hours,
-    )
-    return json.dumps(result)
+    try:
+        result = memory_manager.store_memory(
+            content=content,
+            tags=tags,
+            is_long_term=is_long_term,
+            summary=summary,
+            ttl_hours=ttl_hours,
+        )
+        return json.dumps(result)
+    except Exception as e:
+        return json.dumps({"status": "error", "message": str(e)})
 
 
 @mcp.tool
@@ -113,12 +138,15 @@ def recall(query: str, memory_type: str = "all", limit: int = 5) -> str:
     Returns:
         JSON array of matching memories with similarity scores.
     """
-    results = memory_manager.search_memories(
-        query=query,
-        memory_type=memory_type,
-        limit=limit,
-    )
-    return json.dumps(results)
+    try:
+        results = memory_manager.search_memories(
+            query=query,
+            memory_type=memory_type,
+            limit=limit,
+        )
+        return json.dumps(results)
+    except Exception as e:
+        return json.dumps({"status": "error", "message": str(e)})
 
 
 @mcp.tool
@@ -141,12 +169,49 @@ def recall_by_tags(
     Returns:
         JSON array of matching memories.
     """
-    results = memory_manager.search_by_tags(
-        tags=tags,
-        memory_type=memory_type,
-        limit=limit,
-    )
-    return json.dumps(results)
+    try:
+        results = memory_manager.search_by_tags(
+            tags=tags,
+            memory_type=memory_type,
+            limit=limit,
+        )
+        return json.dumps(results)
+    except Exception as e:
+        return json.dumps({"status": "error", "message": str(e)})
+
+
+@mcp.tool
+def update_memory(
+    memory_id: str,
+    content: str,
+    tags: List[str],
+    summary: str | None = None,
+) -> str:
+    """
+    Update an existing memory with new content.
+
+    Use this to correct or enrich a memory that was previously stored.
+    A new embedding will be generated for the updated content.
+
+    Args:
+        memory_id: UUID of the memory to update.
+        content: New content for the memory.
+        tags: New tags for the memory.
+        summary: Optional new summary (for long-term memories).
+
+    Returns:
+        JSON with update status.
+    """
+    try:
+        result = memory_manager.update_memory(
+            memory_id=memory_id,
+            content=content,
+            tags=tags,
+            summary=summary,
+        )
+        return json.dumps(result)
+    except Exception as e:
+        return json.dumps({"status": "error", "message": str(e)})
 
 
 @mcp.tool
@@ -163,8 +228,11 @@ def forget(memory_id: str) -> str:
     Returns:
         JSON with deletion status.
     """
-    result = memory_manager.forget_memory(memory_id)
-    return json.dumps(result)
+    try:
+        result = memory_manager.forget_memory(memory_id)
+        return json.dumps(result)
+    except Exception as e:
+        return json.dumps({"status": "error", "message": str(e)})
 
 
 if __name__ == "__main__":

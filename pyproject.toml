@@ -15,6 +15,7 @@ dependencies = [
     "fastmcp < 3",
     "litellm",
     "psycopg[binary]",
+    "psycopg_pool",
     "pgvector"
 ]
 

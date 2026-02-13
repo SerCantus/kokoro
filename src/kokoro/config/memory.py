@@ -19,3 +19,11 @@ EMBEDDING_DIMENSION = 768
 
 # Short-term memory TTL in hours (default: 24 hours)
 SHORT_TERM_MEMORY_TTL_HOURS = int(os.getenv("KOKORO_SHORT_TERM_TTL", "24"))
+
+# Minimum similarity score for search results (0.0 to 1.0)
+SIMILARITY_THRESHOLD = float(os.getenv("KOKORO_SIMILARITY_THRESHOLD", "0.3"))
+
+# Similarity threshold for deduplication (memories above this are considered duplicates)
+DEDUP_SIMILARITY_THRESHOLD = float(
+    os.getenv("KOKORO_DEDUP_SIMILARITY_THRESHOLD", "0.85")
+)

@@ -6,37 +6,37 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Generator, List, Optional
 
-import psycopg
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 from kokoro.config.memory import (
     DATABASE_URL,
     EMBEDDING_DIMENSION,
     SHORT_TERM_MEMORY_TTL_HOURS,
+    SIMILARITY_THRESHOLD,
 )
 
+# Lazy-initialized connection pool
+_pool: ConnectionPool | None = None
 
-def get_connection(with_vector: bool = True) -> psycopg.Connection:
-    """Get a new database connection with optional pgvector support."""
-    conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
-    if with_vector:
-        register_vector(conn)
-    return conn
+
+def _get_pool() -> ConnectionPool:
+    """Get or create the lazy-initialized connection pool."""
+    global _pool
+    if _pool is None:
+        _pool = ConnectionPool(DATABASE_URL, min_size=2, max_size=10, open=True)
+    return _pool
 
 
 @contextmanager
-def get_db(with_vector: bool = True) -> Generator[psycopg.Connection, None, None]:
-    """Context manager for database connections."""
-    conn = get_connection(with_vector=with_vector)
-    try:
+def get_db(with_vector: bool = True) -> Generator:
+    """Context manager for pooled database connections."""
+    with _get_pool().connection() as conn:
+        conn.row_factory = dict_row
+        if with_vector:
+            register_vector(conn)
         yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def init_schema() -> None:
@@ -75,20 +75,20 @@ def init_schema() -> None:
             """
             )
 
-            # Create indexes for vector similarity search
+            # Create HNSW indexes for vector similarity search
             cur.execute(
                 """
-                CREATE INDEX IF NOT EXISTS idx_long_term_embedding 
-                ON long_term_memories USING ivfflat (embedding vector_cosine_ops)
-                WITH (lists = 100)
+                CREATE INDEX IF NOT EXISTS idx_long_term_embedding_hnsw
+                ON long_term_memories USING hnsw (embedding vector_cosine_ops)
+                WITH (m = 16, ef_construction = 64)
             """
             )
 
             cur.execute(
                 """
-                CREATE INDEX IF NOT EXISTS idx_short_term_embedding 
-                ON short_term_memories USING ivfflat (embedding vector_cosine_ops)
-                WITH (lists = 100)
+                CREATE INDEX IF NOT EXISTS idx_short_term_embedding_hnsw
+                ON short_term_memories USING hnsw (embedding vector_cosine_ops)
+                WITH (m = 16, ef_construction = 64)
             """
             )
 
@@ -155,8 +155,16 @@ def search_by_embedding(
     embedding: List[float],
     memory_type: str = "all",
     limit: int = 5,
+    similarity_threshold: float | None = SIMILARITY_THRESHOLD,
 ) -> List[dict]:
-    """Search memories by vector similarity."""
+    """Search memories by vector similarity.
+
+    Args:
+        embedding: Query embedding vector.
+        memory_type: Filter by 'long_term', 'short_term', or 'all'.
+        limit: Maximum number of results.
+        similarity_threshold: Minimum similarity score. Defaults to config value.
+    """
     results = []
 
     with get_db() as conn:
@@ -167,10 +175,11 @@ def search_by_embedding(
                     SELECT id, content, summary, tags, created_at,
                            1 - (embedding <=> %s::vector) as similarity
                     FROM long_term_memories
+                    WHERE 1 - (embedding <=> %s::vector) >= %s
                     ORDER BY embedding <=> %s::vector
                     LIMIT %s
                     """,
-                    (embedding, embedding, limit),
+                    (embedding, embedding, similarity_threshold, embedding, limit),
                 )
                 for row in cur.fetchall():
                     row["memory_type"] = "long_term"
@@ -183,10 +192,11 @@ def search_by_embedding(
                            1 - (embedding <=> %s::vector) as similarity
                     FROM short_term_memories
                     WHERE expires_at > NOW()
+                      AND 1 - (embedding <=> %s::vector) >= %s
                     ORDER BY embedding <=> %s::vector
                     LIMIT %s
                     """,
-                    (embedding, embedding, limit),
+                    (embedding, embedding, similarity_threshold, embedding, limit),
                 )
                 for row in cur.fetchall():
                     row["memory_type"] = "short_term"
@@ -293,6 +303,48 @@ def delete_memory(memory_id: str) -> bool:
             cur.execute(
                 "DELETE FROM short_term_memories WHERE id = %s RETURNING id",
                 (uid,),
+            )
+            if cur.fetchone():
+                return True
+
+    return False
+
+
+def update_memory(
+    memory_id: str,
+    content: str,
+    embedding: List[float],
+    tags: List[str],
+    summary: Optional[str] = None,
+) -> bool:
+    """Update a memory's content, embedding, tags, and summary. Returns True if updated."""
+    uid = uuid.UUID(memory_id)
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            # Try long-term first
+            cur.execute(
+                """
+                UPDATE long_term_memories
+                SET content = %s, embedding = %s, tags = %s,
+                    summary = %s, updated_at = NOW()
+                WHERE id = %s
+                RETURNING id
+                """,
+                (content, embedding, tags, summary, uid),
+            )
+            if cur.fetchone():
+                return True
+
+            # Try short-term
+            cur.execute(
+                """
+                UPDATE short_term_memories
+                SET content = %s, embedding = %s, tags = %s
+                WHERE id = %s
+                RETURNING id
+                """,
+                (content, embedding, tags, uid),
             )
             if cur.fetchone():
                 return True

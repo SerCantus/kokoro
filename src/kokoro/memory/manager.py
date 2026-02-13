@@ -3,6 +3,7 @@ Memory Manager - High-level interface for memory operations.
 """
 from typing import Any, Dict, List, Optional
 
+from kokoro.config.memory import DEDUP_SIMILARITY_THRESHOLD
 from kokoro.memory import database as db
 from kokoro.memory.embeddings import generate_embedding
 
@@ -30,6 +31,11 @@ class MemoryManager:
             db.init_schema()
             self._initialized = True
 
+    def _ensure_initialized(self) -> None:
+        """Lazily initialize the database schema on first use."""
+        if not self._initialized:
+            self.initialize()
+
     def store_memory(
         self,
         content: str,
@@ -39,7 +45,11 @@ class MemoryManager:
         ttl_hours: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Store a new memory.
+        Store a new memory, or auto-update an existing near-duplicate.
+
+        Before inserting, checks for semantically similar memories. If a
+        near-duplicate is found (similarity >= DEDUP_SIMILARITY_THRESHOLD),
+        the existing memory is silently updated instead of creating a new one.
 
         Args:
             content: The memory content to store.
@@ -49,11 +59,39 @@ class MemoryManager:
             ttl_hours: Time-to-live in hours for short-term memories.
 
         Returns:
-            Dict with memory ID and status.
+            Dict with memory ID and status ('stored' or 'updated').
         """
+        self._ensure_initialized()
+
         # Generate embedding for semantic search
         embedding = generate_embedding(content)
 
+        # Dedup check: look for near-duplicate in the target memory type
+        target_type = "long_term" if is_long_term else "short_term"
+        duplicates = db.search_by_embedding(
+            embedding=embedding,
+            memory_type=target_type,
+            limit=1,
+            similarity_threshold=DEDUP_SIMILARITY_THRESHOLD,
+        )
+
+        if duplicates:
+            # Near-duplicate found — update it instead of creating a new memory
+            existing_id = str(duplicates[0]["id"])
+            db.update_memory(
+                memory_id=existing_id,
+                content=content,
+                embedding=embedding,
+                tags=tags,
+                summary=summary,
+            )
+            return {
+                "id": existing_id,
+                "memory_type": target_type,
+                "status": "updated",
+            }
+
+        # No duplicate — insert new memory
         if is_long_term:
             memory_id = db.store_long_term_memory(
                 content=content,
@@ -61,7 +99,6 @@ class MemoryManager:
                 tags=tags,
                 summary=summary,
             )
-            memory_type = "long_term"
         else:
             memory_id = db.store_short_term_memory(
                 content=content,
@@ -69,11 +106,10 @@ class MemoryManager:
                 tags=tags,
                 ttl_hours=ttl_hours,
             )
-            memory_type = "short_term"
 
         return {
             "id": memory_id,
-            "memory_type": memory_type,
+            "memory_type": target_type,
             "status": "stored",
         }
 
@@ -94,6 +130,8 @@ class MemoryManager:
         Returns:
             List of matching memories with similarity scores.
         """
+        self._ensure_initialized()
+
         # Generate embedding for the query
         query_embedding = generate_embedding(query)
 
@@ -124,6 +162,8 @@ class MemoryManager:
         Returns:
             List of matching memories.
         """
+        self._ensure_initialized()
+
         results = db.search_by_tags(
             tags=tags,
             memory_type=memory_type,
@@ -141,6 +181,8 @@ class MemoryManager:
         Returns:
             Memory dict if found, None otherwise.
         """
+        self._ensure_initialized()
+
         result = db.get_memory_by_id(memory_id)
         if result:
             return self._serialize_memory(result)
@@ -156,10 +198,48 @@ class MemoryManager:
         Returns:
             Status dict indicating success or failure.
         """
+        self._ensure_initialized()
+
         deleted = db.delete_memory(memory_id)
         return {
             "id": memory_id,
             "status": "deleted" if deleted else "not_found",
+        }
+
+    def update_memory(
+        self,
+        memory_id: str,
+        content: str,
+        tags: List[str],
+        summary: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Update an existing memory's content, tags, and summary.
+
+        Generates a new embedding for the updated content.
+
+        Args:
+            memory_id: UUID of the memory to update.
+            content: New content for the memory.
+            tags: New tags for the memory.
+            summary: New summary (for long-term memories).
+
+        Returns:
+            Status dict indicating success or failure.
+        """
+        self._ensure_initialized()
+
+        embedding = generate_embedding(content)
+        updated = db.update_memory(
+            memory_id=memory_id,
+            content=content,
+            embedding=embedding,
+            tags=tags,
+            summary=summary,
+        )
+        return {
+            "id": memory_id,
+            "status": "updated" if updated else "not_found",
         }
 
     def cleanup_expired(self) -> Dict[str, Any]:
@@ -169,6 +249,8 @@ class MemoryManager:
         Returns:
             Dict with count of deleted memories.
         """
+        self._ensure_initialized()
+
         count = db.cleanup_expired_memories()
         return {
             "deleted_count": count,
@@ -190,6 +272,8 @@ class MemoryManager:
         Returns:
             List of all memories.
         """
+        self._ensure_initialized()
+
         results = db.get_all_memories(memory_type=memory_type, limit=limit)
         return self._serialize_memories(results)
 
